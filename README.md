@@ -63,6 +63,25 @@ with `Raft.Snapshot()` and a small `TrailingLogs`; the joiner holds state its
 `Apply` never saw) and `TestRemoveServerLeavesConfiguration` prove this on a
 live durable TCP cluster.
 
+## Observability
+
+Quiet by default: with no logger configured, a node writes nothing to stderr.
+One effective logger is shared by raft, the snapshot store (`snapshot`) and the
+TCP transport (`net`): set `Config.Raft.Logger` (an `hclog.Logger`) to see
+them; there is no separate raftkit logger field.
+
+```go
+rc := raft.DefaultConfig()
+rc.Logger = hclog.New(&hclog.LoggerOptions{Name: "kv", Level: hclog.Info})
+n, err := node.New(node.Config{ID: "a", FSM: fsm, DataDir: dir, Raft: rc})
+```
+
+Metrics are hashicorp/raft's own, emitted through the process-global
+`github.com/hashicorp/go-metrics`; raftkit wraps nothing. Install a sink once
+at start-up (for example `metrics.NewGlobal(metrics.DefaultConfig("kv"), sink)`)
+and raft's `raft.state.*`, `raft.commitTime`, `raft.rpc.*` series flow to it.
+`TestRaftEmitsMetrics` shows an in-memory sink receiving them.
+
 ## CGO
 
 `CGO_ENABLED=0`: the library and its tests build and run without cgo. (The
