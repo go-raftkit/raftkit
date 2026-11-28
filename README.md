@@ -68,7 +68,10 @@ live durable TCP cluster.
 Quiet by default: with no logger configured, a node writes nothing to stderr.
 One effective logger is shared by raft, the snapshot store (`snapshot`) and the
 TCP transport (`net`): set `Config.Raft.Logger` (an `hclog.Logger`) to see
-them; there is no separate raftkit logger field.
+them; there is no separate raftkit logger field. Setting only `Raft.LogLevel`
+(no `Raft.Logger`, no `Raft.LogOutput`) still yields the null logger and the
+level is intentionally ignored: set `Raft.LogOutput` or a `Raft.Logger` to get
+logs at that level.
 
 ```go
 rc := raft.DefaultConfig()

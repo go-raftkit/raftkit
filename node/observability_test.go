@@ -117,19 +117,23 @@ func TestProvidedLoggerReceivesEntries(t *testing.T) {
 			BindAddr: "127.0.0.1:0",
 			Raft:     rc,
 		})
+		// The transport only logs on peer traffic: join a follower so the
+		// leader dials it and its listener logs "accepted connection".
+		joinFollower(t, rc)
 	})
 	if stderr != "" {
 		t.Fatalf("provided logger, yet stderr got:\n%s", stderr)
 	}
 	log := buf.String()
-	for _, want := range []string{"kit: entering leader state", "kit.snapshot: creating new snapshot"} {
+	for _, want := range []string{"kit: entering leader state", "kit.snapshot: creating new snapshot", "kit.net: accepted connection"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("logger output lacks %q:\n%s", want, log)
 		}
 	}
 }
 
-// TestRaftEmitsMetrics installs a global in-memory sink (the caller's job)
+// TestRaftEmitsMetrics mutates PROCESS-GLOBAL state (metrics.NewGlobal), so it
+// must not run under t.Parallel. It installs a global in-memory sink (the caller's job)
 // and asserts raft's own metrics arrive; raftkit wraps nothing.
 func TestRaftEmitsMetrics(t *testing.T) {
 	sink := metrics.NewInmemSink(10*time.Millisecond, time.Minute)
@@ -166,4 +170,34 @@ func keys(m map[string]bool) []string {
 		ks = append(ks, k)
 	}
 	return ks
+}
+
+// joinFollower boots a leader and a joined follower, both with rc's logger.
+func joinFollower(t *testing.T, rc *raft.Config) {
+	t.Helper()
+	notify := make(chan bool, 4)
+	lrc := *rc
+	lrc.NotifyCh = notify
+	mk := func(id string, c *raft.Config, boot bool) *node.Node {
+		n, err := node.New(node.Config{ID: id, FSM: newSnapFSM(), InMemory: true,
+			BindAddr: "127.0.0.1:0", Bootstrap: boot, Raft: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	leader := mk("l", &lrc, true)
+	defer leader.Shutdown()
+	follower := mk("f", rc, false)
+	defer follower.Shutdown()
+	select {
+	case <-notify:
+	case <-time.After(15 * time.Second):
+		t.Fatal("no leadership within 15s")
+	}
+	addVoter(t, leader, follower, "f")
+	// A commit needs the follower's ack, so a connection has been accepted.
+	if _, err := leader.Apply([]byte("x"), 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
 }
