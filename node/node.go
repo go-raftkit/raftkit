@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 	"go.etcd.io/bbolt"
 
@@ -98,6 +99,16 @@ func New(cfg Config) (*Node, error) {
 		rc = &c
 	}
 	rc.LocalID = raft.ServerID(cfg.ID)
+	// One effective logger for raft, the snapshot store and the network
+	// transport. Quiet unless the caller opts in via Raft.Logger (or the
+	// legacy Raft.LogOutput, which raft turns into a logger itself).
+	if rc.Logger == nil {
+		if rc.LogOutput != nil {
+			rc.Logger = hclog.New(&hclog.LoggerOptions{Name: "raft", Output: rc.LogOutput, Level: hclog.LevelFromString(rc.LogLevel)})
+		} else {
+			rc.Logger = hclog.NewNullLogger()
+		}
+	}
 
 	n := &Node{}
 	fail := func(err error) (*Node, error) {
@@ -125,14 +136,14 @@ func New(cfg Config) (*Node, error) {
 			return fail(fmt.Errorf("node: bolt store: %w", err))
 		}
 		n.closers = append(n.closers, b)
-		fs, err := raft.NewFileSnapshotStore(cfg.DataDir, snapshotsRetained, os.Stderr)
+		fs, err := raft.NewFileSnapshotStoreWithLogger(cfg.DataDir, snapshotsRetained, rc.Logger.Named("snapshot"))
 		if err != nil {
 			return fail(fmt.Errorf("node: snapshot store: %w", err))
 		}
 		logs, stab, snaps = b, b, fs
 	}
 
-	trans, err := newTransport(cfg)
+	trans, err := newTransport(cfg, rc.Logger)
 	if err != nil {
 		return fail(err)
 	}
@@ -174,7 +185,7 @@ func bootstrapIfFresh(rc *raft.Config, logs raft.LogStore, stab raft.StableStore
 }
 
 // newTransport builds the in-memory, TCP or TCP+TLS transport.
-func newTransport(cfg Config) (raft.Transport, error) {
+func newTransport(cfg Config, logger hclog.Logger) (raft.Transport, error) {
 	if cfg.BindAddr == "" {
 		addr := raft.ServerAddress(cfg.Address)
 		if addr == "" {
@@ -191,7 +202,7 @@ func newTransport(cfg Config) (raft.Transport, error) {
 		}
 		adv = a
 	}
-	nc := &raft.NetworkTransportConfig{MaxPool: tcpMaxPool, Timeout: tcpTimeout}
+	nc := &raft.NetworkTransportConfig{MaxPool: tcpMaxPool, Timeout: tcpTimeout, Logger: logger.Named("net")}
 	if cfg.TLS == nil {
 		t, err := raft.NewTCPTransportWithConfig(cfg.BindAddr, adv, nc)
 		if err != nil {
